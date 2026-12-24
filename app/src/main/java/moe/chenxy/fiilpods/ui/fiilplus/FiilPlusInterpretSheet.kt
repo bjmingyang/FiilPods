@@ -57,6 +57,7 @@ import moe.chenxy.fiilpods.f048.InterpretEngine
 import moe.chenxy.fiilpods.f048.InterpretInputSource
 import moe.chenxy.fiilpods.f048.LangPair
 import moe.chenxy.fiilpods.f048.PlaybackCaptureService
+import moe.chenxy.fiilpods.f048.SherpaAsrModel
 import moe.chenxy.fiilpods.f048.SimultaneousInterpreter
 import top.yukonga.miuix.kmp.basic.Text
 
@@ -103,6 +104,7 @@ fun FiilPlusInterpretScreen(
 
     LaunchedEffect(Unit) {
         SimultaneousInterpreter.refreshDownloadedModels()
+        SimultaneousInterpreter.refreshLocalAsrModels(context)
     }
 
     LaunchedEffect(state.entries.size) {
@@ -197,7 +199,7 @@ fun FiilPlusInterpretScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 FiilSegmentedPill(
-                    options = listOf("纯离线同传 (ML Kit)", "Gemini Live 在线"),
+                    options = listOf("纯离线同传 (Sherpa)", "Gemini Live 在线"),
                     selectedIndex = if (state.engine == InterpretEngine.OFFLINE_MLKIT) 0 else 1,
                     onSelect = { idx ->
                         SimultaneousInterpreter.setEngine(
@@ -205,6 +207,52 @@ fun FiilPlusInterpretScreen(
                         )
                     },
                 )
+                if (state.engine == InterpretEngine.OFFLINE_MLKIT) {
+                    Spacer(Modifier.height(8.dp))
+                    val models = SherpaAsrModel.entries
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        models.forEach { m ->
+                            val selected = state.selectedAsrModel == m
+                            val installed = m in state.availableAsrModels
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) FiilColors.Gold.copy(alpha = 0.22f) else FiilColors.SurfaceDark)
+                                    .border(
+                                        0.8.dp,
+                                        if (selected) FiilColors.Gold else FiilColors.GoldTrack,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable {
+                                        if (installed) {
+                                            SimultaneousInterpreter.selectAsrModel(m)
+                                        } else {
+                                            Toast.makeText(context, "${m.label} 尚未安装到本机目录", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Column {
+                                    Text(
+                                        text = (if (installed) "✓ " else "") + m.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) FiilColors.Gold else FiilColors.GoldDim,
+                                    )
+                                    Text(
+                                        text = if (installed) m.sizeDesc else "未安装 · ${m.sizeDesc}",
+                                        fontSize = 9.sp,
+                                        color = if (installed) FiilColors.GoldDim else FiilColors.TextMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
 
                 // 语种快捷切换（3 列 x 2 行）

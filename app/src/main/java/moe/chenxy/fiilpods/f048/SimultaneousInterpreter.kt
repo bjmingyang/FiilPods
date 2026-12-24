@@ -68,6 +68,35 @@ enum class InterpretInputSource(val label: String) {
     PLAYBACK_AUDIO("手机声音（YouTube等）"),
 }
 
+enum class SherpaAsrModel(
+    val id: String,
+    val label: String,
+    val sizeDesc: String,
+    val folderRel: String,
+    val encoderFile: String,
+    val decoderFile: String,
+    val joinerFile: String,
+) {
+    X_ASR_FP32(
+        id = "fp32",
+        label = "全精度旗舰 fp32",
+        sizeDesc = "557 MB · 最高精度",
+        folderRel = "sherpa_models/fp32",
+        encoderFile = "encoder.onnx",
+        decoderFile = "decoder.onnx",
+        joinerFile = "joiner.onnx",
+    ),
+    X_ASR_INT8(
+        id = "int8",
+        label = "轻量极速 int8",
+        sizeDesc = "128 MB · 省内存",
+        folderRel = "sherpa_model",
+        encoderFile = "encoder.int8.onnx",
+        decoderFile = "decoder.onnx",
+        joinerFile = "joiner.int8.onnx",
+    ),
+}
+
 enum class LangPair(
     val label: String,
     val srcMlKit: String,
@@ -97,6 +126,8 @@ data class InterpretState(
     val running: Boolean = false,
     val engine: InterpretEngine = InterpretEngine.OFFLINE_MLKIT,
     val inputSource: InterpretInputSource = InterpretInputSource.MICROPHONE,
+    val selectedAsrModel: SherpaAsrModel = SherpaAsrModel.X_ASR_FP32,
+    val availableAsrModels: Set<SherpaAsrModel> = emptySet(),
     val langPair: LangPair = LangPair.EN_TO_ZH,
     val statusText: String = "就绪 · 选择语言与引擎后点击开始同声传译",
     val partialSource: String = "",
@@ -129,6 +160,7 @@ object SimultaneousInterpreter {
 
     // Offline engine components (Sherpa-ONNX 本地流式离线 ASR + ML Kit 离线翻译 + Android 离线 TTS)
     @Volatile private var sherpaRecognizer: OnlineRecognizer? = null
+    @Volatile private var loadedAsrModelId: String? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var usingOnDeviceRecognizer = false
     private var preferOfflineAsr = true
@@ -158,6 +190,36 @@ object SimultaneousInterpreter {
     fun setEngine(engine: InterpretEngine) {
         if (_state.value.running) stop()
         _state.update { it.copy(engine = engine, statusText = "已切换至：${engine.label}") }
+    }
+
+    fun refreshLocalAsrModels(context: Context) {
+        val base = context.getExternalFilesDir(null) ?: return
+        val found = SherpaAsrModel.entries.filter { m ->
+            val d = java.io.File(base, m.folderRel)
+            java.io.File(d, m.encoderFile).exists() &&
+                java.io.File(d, m.decoderFile).exists() &&
+                java.io.File(d, m.joinerFile).exists() &&
+                java.io.File(d, "tokens.txt").exists()
+        }.toSet()
+        _state.update { cur ->
+            val preferred = when {
+                cur.selectedAsrModel in found -> cur.selectedAsrModel
+                SherpaAsrModel.X_ASR_FP32 in found -> SherpaAsrModel.X_ASR_FP32
+                found.isNotEmpty() -> found.first()
+                else -> cur.selectedAsrModel
+            }
+            cur.copy(availableAsrModels = found, selectedAsrModel = preferred)
+        }
+    }
+
+    fun selectAsrModel(model: SherpaAsrModel) {
+        if (_state.value.running) stop()
+        if (loadedAsrModelId != null && loadedAsrModelId != model.id) {
+            runCatching { sherpaRecognizer?.release() }
+            sherpaRecognizer = null
+            loadedAsrModelId = null
+        }
+        _state.update { it.copy(selectedAsrModel = model, statusText = "离线识别模型已切换：${model.label}（${model.sizeDesc}）") }
     }
 
     fun setInputSource(source: InterpretInputSource) {
@@ -399,13 +461,28 @@ object SimultaneousInterpreter {
         client.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
                 if (!isActive.get()) return@addOnSuccessListener
-                val modelDir = java.io.File(ctx.getExternalFilesDir(null), "sherpa_model")
-                val enc = java.io.File(modelDir, "encoder.int8.onnx")
-                val dec = java.io.File(modelDir, "decoder.onnx")
-                val joi = java.io.File(modelDir, "joiner.int8.onnx")
-                val tok = java.io.File(modelDir, "tokens.txt")
-                if (enc.exists() && dec.exists() && joi.exists() && tok.exists()) {
-                    startSherpaOnnxOfflineLoop(ctx, enc.absolutePath, dec.absolutePath, joi.absolutePath, tok.absolutePath)
+                refreshLocalAsrModels(ctx)
+                val base = ctx.getExternalFilesDir(null)
+                val chosen = _state.value.selectedAsrModel
+                val candidates = listOf(chosen) + SherpaAsrModel.entries.filter { it != chosen }
+                val readyModel = candidates.firstOrNull { m ->
+                    val d = java.io.File(base, m.folderRel)
+                    java.io.File(d, m.encoderFile).exists() &&
+                        java.io.File(d, m.decoderFile).exists() &&
+                        java.io.File(d, m.joinerFile).exists() &&
+                        java.io.File(d, "tokens.txt").exists()
+                }
+                if (readyModel != null) {
+                    val d = java.io.File(base, readyModel.folderRel)
+                    _state.update { it.copy(selectedAsrModel = readyModel) }
+                    startSherpaOnnxOfflineLoop(
+                        ctx = ctx,
+                        model = readyModel,
+                        encoderPath = java.io.File(d, readyModel.encoderFile).absolutePath,
+                        decoderPath = java.io.File(d, readyModel.decoderFile).absolutePath,
+                        joinerPath = java.io.File(d, readyModel.joinerFile).absolutePath,
+                        tokensPath = java.io.File(d, "tokens.txt").absolutePath,
+                    )
                 } else {
                     _state.update { it.copy(statusText = "未检测到 Sherpa-ONNX 离线模型，回退系统语音识别（${pair.label}）…") }
                     mainHandler.post { launchSpeechRecognizerLoop(ctx) }
@@ -431,6 +508,7 @@ object SimultaneousInterpreter {
     @SuppressLint("MissingPermission")
     private fun startSherpaOnnxOfflineLoop(
         ctx: Context,
+        model: SherpaAsrModel,
         encoderPath: String,
         decoderPath: String,
         joinerPath: String,
@@ -439,18 +517,24 @@ object SimultaneousInterpreter {
         val pair = _state.value.langPair
         val proj = activeProjection
         val isPlaybackMode = _state.value.inputSource == InterpretInputSource.PLAYBACK_AUDIO && proj != null
+        val needLoad = sherpaRecognizer == null || loadedAsrModelId != model.id
         _state.update {
             it.copy(
-                statusText = if (sherpaRecognizer == null) {
-                    "正在加载 Sherpa-ONNX 本地离线模型（首次约 2 秒）…"
+                statusText = if (needLoad) {
+                    "正在加载 ${model.label}（${model.sizeDesc}）…"
                 } else {
-                    "Sherpa-ONNX 纯离线监听中（${pair.label} · ${if (isPlaybackMode) "YouTube内录" else "麦克风"}）"
+                    "${model.label} 监听中（${pair.label} · ${if (isPlaybackMode) "YouTube内录" else "麦克风"}）"
                 },
             )
         }
 
         recordThread = Thread {
             try {
+                if (loadedAsrModelId != null && loadedAsrModelId != model.id) {
+                    runCatching { sherpaRecognizer?.release() }
+                    sherpaRecognizer = null
+                    loadedAsrModelId = null
+                }
                 val recognizer = sherpaRecognizer ?: run {
                     val cfg = OnlineRecognizerConfig(
                         featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -473,7 +557,10 @@ object SimultaneousInterpreter {
                         ),
                         decodingMethod = "greedy_search",
                     )
-                    OnlineRecognizer(assetManager = null, config = cfg).also { sherpaRecognizer = it }
+                    OnlineRecognizer(assetManager = null, config = cfg).also {
+                        sherpaRecognizer = it
+                        loadedAsrModelId = model.id
+                    }
                 }
 
                 if (!isActive.get()) return@Thread
