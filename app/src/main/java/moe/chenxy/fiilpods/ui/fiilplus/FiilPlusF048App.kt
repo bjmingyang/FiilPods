@@ -157,8 +157,67 @@ fun FiilPlusF048App(
         }
     }
 
+    fun startTranscriptSummary(transcriptText: String) {
+        aiTargetName = "同声传译会议纪要"
+        aiResultText = ""
+        aiStatus = "正在准备整理同传字幕…"
+        aiBusy = true
+        showAiResultDialog = true
+        scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    AiTranscribeClient.summarizeTranscriptText(transcriptText, aiConfig) { progress ->
+                        scope.launch(Dispatchers.Main) { aiStatus = progress }
+                    }
+                }
+                aiResultText = res
+                aiStatus = "会议纪要生成完成（${res.length} 字）"
+            } catch (e: Exception) {
+                aiResultText = "生成纪要失败：${e.message}\n\n提示：请在「设置 → AI 转写模型配置」中填写 Gemini 或 OpenAI 兼容 API Key。"
+                aiStatus = "生成失败"
+            } finally {
+                aiBusy = false
+            }
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "imported_audio").apply { mkdirs() }
+                    val ext = when {
+                        context.contentResolver.getType(uri)?.contains("wav") == true -> "wav"
+                        context.contentResolver.getType(uri)?.contains("mpeg") == true -> "mp3"
+                        context.contentResolver.getType(uri)?.contains("mp4") == true -> "m4a"
+                        else -> "ogg"
+                    }
+                    val out = File(dir, "import_${System.currentTimeMillis()}.$ext")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        out.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    out
+                }.getOrNull()
+            }
+            if (copied != null && copied.exists() && copied.length() > 0) {
+                startAiTranscribe(copied)
+            } else {
+                Toast.makeText(context, "读取所选音频文件失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     if (showInterpretScreen) {
-        FiilPlusInterpretScreen(onBack = { showInterpretScreen = false })
+        FiilPlusInterpretScreen(
+            onBack = { showInterpretScreen = false },
+            onSummarizeTranscript = { transcript ->
+                showInterpretScreen = false
+                startTranscriptSummary(transcript)
+            },
+        )
         return
     }
 
@@ -200,6 +259,7 @@ fun FiilPlusF048App(
                         state = state,
                         onConnectClick = { showBleDialog = true },
                         onTranscribeFile = { startAiTranscribe(it) },
+                        onImportAudio = { audioPickerLauncher.launch("audio/*") },
                         onOpenInterpret = { showInterpretScreen = true },
                         onOpenAiSettings = { currentTab = FiilPlusTab.SET },
                         onShowLastAiResult = if (aiResultText.isNotBlank()) {
@@ -693,6 +753,7 @@ private fun FiilPlusVoiceTab(
     state: F048DirectState,
     onConnectClick: () -> Unit,
     onTranscribeFile: (File) -> Unit,
+    onImportAudio: () -> Unit,
     onOpenInterpret: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onShowLastAiResult: (() -> Unit)?,
@@ -758,6 +819,16 @@ private fun FiilPlusVoiceTab(
                             fontWeight = FontWeight.Bold,
                             color = FiilColors.DarkOnGold,
                         )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(FiilColors.Gold.copy(alpha = 0.16f))
+                            .border(0.5.dp, FiilColors.Gold, RoundedCornerShape(10.dp))
+                            .clickable { onImportAudio() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(text = "导入纪要", fontSize = 11.sp, color = FiilColors.Gold)
                     }
                     if (onShowLastAiResult != null) {
                         Box(

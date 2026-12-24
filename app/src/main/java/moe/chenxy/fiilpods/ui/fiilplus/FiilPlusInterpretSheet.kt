@@ -58,6 +58,7 @@ import moe.chenxy.fiilpods.f048.InterpretInputSource
 import moe.chenxy.fiilpods.f048.LangPair
 import moe.chenxy.fiilpods.f048.PlaybackCaptureService
 import moe.chenxy.fiilpods.f048.SherpaAsrModel
+import moe.chenxy.fiilpods.f048.SherpaModelManager
 import moe.chenxy.fiilpods.f048.SimultaneousInterpreter
 import top.yukonga.miuix.kmp.basic.Text
 
@@ -70,9 +71,11 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 fun FiilPlusInterpretScreen(
     onBack: () -> Unit,
+    onSummarizeTranscript: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val state by SimultaneousInterpreter.state.collectAsState()
+    val dlState by SherpaModelManager.downloadState.collectAsState()
     val listState = rememberLazyListState()
     var manualInput by remember { mutableStateOf("") }
 
@@ -168,14 +171,40 @@ fun FiilPlusInterpretScreen(
                     color = FiilColors.Gold,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(FiilColors.SurfaceDark)
-                    .clickable { SimultaneousInterpreter.clearHistory() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                Text(text = "清空字幕", fontSize = 11.sp, color = FiilColors.GoldDim)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onSummarizeTranscript != null && state.entries.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(FiilColors.Gold)
+                            .clickable {
+                                val sb = StringBuilder()
+                                state.entries.forEach { e ->
+                                    sb.append("[").append(e.time).append("] ")
+                                        .append(e.sourceText).append("\n")
+                                        .append("译文：").append(e.translatedText).append("\n\n")
+                                }
+                                onSummarizeTranscript(sb.toString())
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "生成纪要",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FiilColors.DarkOnGold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(FiilColors.SurfaceDark)
+                        .clickable { SimultaneousInterpreter.clearHistory() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(text = "清空字幕", fontSize = 11.sp, color = FiilColors.GoldDim)
+                }
             }
         }
 
@@ -217,6 +246,7 @@ fun FiilPlusInterpretScreen(
                         models.forEach { m ->
                             val selected = state.selectedAsrModel == m
                             val installed = m in state.availableAsrModels
+                            val isDownloadingThis = dlState.activeModel == m
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -230,25 +260,96 @@ fun FiilPlusInterpretScreen(
                                     .clickable {
                                         if (installed) {
                                             SimultaneousInterpreter.selectAsrModel(m)
-                                        } else {
-                                            Toast.makeText(context, "${m.label} 尚未安装到本机目录", Toast.LENGTH_SHORT).show()
+                                        } else if (dlState.activeModel == null) {
+                                            SherpaModelManager.startDownload(context, m)
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
                                 Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = (if (installed) "✓ " else "") + m.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) FiilColors.Gold else FiilColors.GoldDim,
+                                        )
+                                        if (installed && state.availableAsrModels.size > 1 && !state.running) {
+                                            Text(
+                                                text = "删",
+                                                fontSize = 10.sp,
+                                                color = FiilColors.TextMuted,
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        SherpaModelManager.deleteModel(context, m)
+                                                        Toast.makeText(context, "已删除 ${m.label}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    .padding(horizontal = 4.dp),
+                                            )
+                                        } else if (!installed && !isDownloadingThis) {
+                                            Text(
+                                                text = "下载",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = FiilColors.Gold,
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        text = (if (installed) "✓ " else "") + m.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) FiilColors.Gold else FiilColors.GoldDim,
-                                    )
-                                    Text(
-                                        text = if (installed) m.sizeDesc else "未安装 · ${m.sizeDesc}",
+                                        text = when {
+                                            isDownloadingThis -> "下载中 ${(dlState.progress * 100).toInt()}%"
+                                            installed -> m.sizeDesc
+                                            else -> "点击下载 · ${m.sizeDesc}"
+                                        },
                                         fontSize = 9.sp,
                                         color = if (installed) FiilColors.GoldDim else FiilColors.TextMuted,
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (dlState.activeModel != null || dlState.error.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(FiilColors.SurfaceDark)
+                                .border(
+                                    0.5.dp,
+                                    if (dlState.error.isNotBlank()) FiilColors.Red else FiilColors.GoldTrack,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (dlState.error.isNotBlank()) {
+                                    "下载失败：${dlState.error}"
+                                } else {
+                                    val mbInfo = if (dlState.totalMb > 0f) {
+                                        " (${String.format(java.util.Locale.US, "%.1f/%.0f MB", dlState.downloadedMb, dlState.totalMb)})"
+                                    } else ""
+                                    "${dlState.phase}$mbInfo"
+                                },
+                                fontSize = 10.sp,
+                                color = if (dlState.error.isNotBlank()) FiilColors.Red else FiilColors.Gold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (dlState.activeModel != null) {
+                                Text(
+                                    text = "取消",
+                                    fontSize = 10.sp,
+                                    color = FiilColors.Red,
+                                    modifier = Modifier
+                                        .clickable { SherpaModelManager.cancelDownload() }
+                                        .padding(start = 8.dp),
+                                )
                             }
                         }
                     }

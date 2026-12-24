@@ -80,9 +80,18 @@ android {
         //   ④ 设置页注入卡与模块详情页文案口径统一（读取中 / 已启用 / 未回报授权位 / 未解锁）。
         //   随后两轮代码审查只修「加了没生效」与「加了有 bug」，不加功能：
         //   死分支、去重吞广播、乐观更新回不来、注册/发广播未兜异常等共 16 处。
-        versionCode = 25
-        versionName = "4.3.0-f048"
+        versionCode = 26
+        versionName = "4.4.0-f048"
         buildConfigField("long", "BUILD_TIMESTAMP", System.currentTimeMillis().toString())
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
+        }
     }
 
     buildTypes {
@@ -163,6 +172,7 @@ dependencies {
     // 同声传译双引擎：OkHttp (Gemini Multimodal Live WebSocket) + Google ML Kit 端侧离线翻译 + Sherpa-ONNX 端侧流式离线语音识别
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 
     testImplementation(libs.junit)

@@ -352,6 +352,81 @@ object AiTranscribeClient {
         return "${parseOpenAiChat(chatResp)}\n\n---\n\n### 原始逐字稿 ($asrModel)\n\n$transcript"
     }
 
+    fun summarizeTranscriptText(
+        transcript: String,
+        cfg: Config,
+        onProgress: (String) -> Unit,
+    ): String {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) throw IllegalArgumentException("字幕内容为空，无法生成会议纪要")
+        val promptText =
+            "请根据以下同声传译/会议实时字幕，用中文输出结构化会议纪要（Markdown）：\n" +
+                "1. **核心摘要**：3~5 条要点概括会议/视频核心内容。\n" +
+                "2. **关键结论与待办**：列出明确结论或行动项（没有则写「无」）。\n" +
+                "3. **整理后的精简记录**：修正口语断句，按时间脉络梳理清晰。\n\n" +
+                "---\n\n$clean"
+
+        return when (cfg.provider) {
+            PROVIDER_GEMINI -> {
+                val key = cfg.geminiApiKey.trim()
+                if (key.isEmpty()) throw IllegalStateException("请先在「设置 → AI 转写模型配置」中填写 Gemini API Key")
+                val base = cfg.geminiBaseUrl.trim().trimEnd('/').ifEmpty { "https://generativelanguage.googleapis.com" }
+                val model = cfg.geminiModel.trim().ifEmpty { "gemini-2.5-flash" }
+                onProgress("正在调用 Gemini ($model) 整理同传会议纪要…")
+                val encKey = URLEncoder.encode(key, "UTF-8")
+                val encModel = URLEncoder.encode(model, "UTF-8")
+                val reqBody = JSONObject().put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", promptText))),
+                    ),
+                ).toString().toByteArray(Charsets.UTF_8)
+                val (_, resp) = httpRequest(
+                    "$base/v1beta/models/$encModel:generateContent?key=$encKey",
+                    headers = mapOf("Content-Type" to "application/json"),
+                    body = reqBody,
+                    proxyUrl = cfg.proxyUrl,
+                )
+                val candidates = JSONObject(resp).optJSONArray("candidates")
+                    ?: throw RuntimeException("Gemini 未返回内容：$resp")
+                val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val t = parts.getJSONObject(i).optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t).append("\n")
+                }
+                sb.toString().trim()
+            }
+            else -> {
+                val llmKey = cfg.whisperLlmApiKey.trim()
+                    .ifEmpty { cfg.openaiApiKey.trim() }
+                    .ifEmpty { cfg.whisperApiKey.trim() }
+                if (llmKey.isEmpty()) throw IllegalStateException("请先在「设置 → AI 转写模型配置」中填写 API Key")
+                val llmBase = cfg.whisperLlmBaseUrl.trim()
+                    .ifEmpty { cfg.openaiBaseUrl.trim() }
+                    .ifEmpty { "https://api.openai.com/v1" }
+                    .trimEnd('/')
+                val llmModel = cfg.whisperLlmModel.trim().ifEmpty { "gpt-4o-mini" }
+                onProgress("正在调用 $llmModel 整理同传会议纪要…")
+                val chatBody = JSONObject()
+                    .put("model", llmModel)
+                    .put(
+                        "messages",
+                        JSONArray().put(JSONObject().put("role", "user").put("content", promptText)),
+                    ).toString().toByteArray(Charsets.UTF_8)
+                val (_, chatResp) = httpRequest(
+                    "$llmBase/chat/completions",
+                    headers = mapOf("Authorization" to "Bearer $llmKey", "Content-Type" to "application/json"),
+                    body = chatBody,
+                    proxyUrl = cfg.proxyUrl,
+                )
+                parseOpenAiChat(chatResp)
+            }
+        }
+    }
+
     private fun parseOpenAiChat(resp: String): String {
         val choices = JSONObject(resp).optJSONArray("choices")
             ?: throw RuntimeException("模型未返回 choices：$resp")
