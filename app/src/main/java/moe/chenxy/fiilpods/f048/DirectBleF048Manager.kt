@@ -153,6 +153,60 @@ object DirectBleF048Manager {
         _state.update { it.copy(localRecordings = listLocalRecordings(ctx)) }
     }
 
+    fun renameLocalRecording(file: File, newBaseName: String): Result<File> {
+        val clean = newBaseName.trim().replace(Regex("[\\\\/:*?\"<>|]+"), "_")
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("文件名不能为空"))
+        val ext = file.extension.ifBlank { "ogg" }
+        val finalName = if (clean.endsWith(".$ext", ignoreCase = true)) clean else "$clean.$ext"
+        val target = File(file.parentFile, finalName)
+        if (target.absolutePath == file.absolutePath) return Result.success(file)
+        if (target.exists()) return Result.failure(IllegalStateException("已存在同名录音文件"))
+        if (_state.value.playingFileName == file.name) {
+            stopPlayback()
+        }
+        val ok = file.renameTo(target)
+        return if (ok) {
+            refreshLocalRecordings()
+            Result.success(target)
+        } else {
+            Result.failure(RuntimeException("重命名失败"))
+        }
+    }
+
+    fun deleteLocalRecording(file: File): Boolean {
+        if (_state.value.playingFileName == file.name) {
+            stopPlayback()
+        }
+        val ok = runCatching { file.delete() }.getOrDefault(false)
+        refreshLocalRecordings()
+        return ok
+    }
+
+    fun shareLocalRecording(context: Context, file: File): Result<Unit> = runCatching {
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.logs",
+            file,
+        )
+        val mime = when (file.extension.lowercase(Locale.US)) {
+            "wav" -> "audio/wav"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            else -> "audio/ogg"
+        }
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            putExtra(android.content.Intent.EXTRA_SUBJECT, file.name)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = android.content.Intent.createChooser(intent, "分享录音：${file.name}").apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
     private fun listLocalRecordings(ctx: Context): List<File> {
         val dir = recordingsDir(ctx)
         return (dir.listFiles()?.filter { it.isFile && (it.name.endsWith(".ogg") || it.name.endsWith(".wav")) }

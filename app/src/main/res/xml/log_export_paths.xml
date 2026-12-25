@@ -17,4 +17,13 @@
     <files-path
         name="internal_export_logs"
         path="logs/" />
+
+    <!-- F048 录音文件分享路径（外部私有目录优先 + 内部兜底） -->
+    <external-files-path
+        name="export_recordings"
+        path="recordings/" />
+
+    <files-path
+        name="internal_export_recordings"
+        path="recordings/" />
 </paths>

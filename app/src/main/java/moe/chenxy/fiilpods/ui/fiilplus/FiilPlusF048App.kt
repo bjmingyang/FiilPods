@@ -782,6 +782,10 @@ private fun FiilPlusVoiceTab(
     var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=会议, 2=通话, 3=现场, 4=耳机内录
     var sortDesc by remember { mutableStateOf(true) }
     var showScenePicker by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<File?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<File?>(null) }
+    val context = LocalContext.current
 
     val pulse = rememberInfiniteTransition(label = "rec_pulse")
     val pulseScale by pulse.animateFloat(
@@ -1213,6 +1217,53 @@ private fun FiilPlusVoiceTab(
                                         }
                                     }
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(FiilColors.Card)
+                                            .border(0.5.dp, FiilColors.GoldTrack, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                renameTarget = file
+                                                renameDraft = file.nameWithoutExtension
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(text = "✎ 重命名", fontSize = 10.sp, color = FiilColors.GoldDim)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(FiilColors.Card)
+                                            .border(0.5.dp, FiilColors.GoldTrack, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                DirectBleF048Manager.shareLocalRecording(context, file)
+                                                    .onFailure { e ->
+                                                        Toast.makeText(context, "分享失败：${e.message}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(text = "↗ 分享", fontSize = 10.sp, color = FiilColors.Gold)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(FiilColors.Card)
+                                            .border(0.5.dp, FiilColors.Red.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                            .clickable { deleteTarget = file }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(text = "✕ 删除", fontSize = 10.sp, color = FiilColors.Red)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1322,6 +1373,141 @@ private fun FiilPlusVoiceTab(
                             .clip(CircleShape)
                             .background(FiilColors.Red),
                     )
+                }
+            }
+        }
+    }
+
+    // ── 本地录音重命名弹窗 ──────────────────────────────────────────────────────
+    renameTarget?.let { target ->
+        Dialog(onDismissRequest = { renameTarget = null }) {
+            FiilCard(contentPadding = 16.dp) {
+                Text(
+                    text = "重命名录音文件",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FiilColors.Gold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "扩展名 .${target.extension.ifBlank { "ogg" }} 将自动保留",
+                    fontSize = 11.sp,
+                    color = FiilColors.TextMuted,
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(FiilColors.SurfaceDeep)
+                        .border(0.8.dp, FiilColors.Gold, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    BasicTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = FiilColors.TextWhite, fontSize = 14.sp),
+                        cursorBrush = SolidColor(FiilColors.Gold),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FiilColors.SurfaceDark)
+                            .clickable { renameTarget = null }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(text = "取消", fontSize = 12.sp, color = FiilColors.GoldDim)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FiilColors.Gold)
+                            .clickable {
+                                DirectBleF048Manager.renameLocalRecording(target, renameDraft)
+                                    .onSuccess {
+                                        Toast.makeText(context, "已重命名为 ${it.name}", Toast.LENGTH_SHORT).show()
+                                        renameTarget = null
+                                    }
+                                    .onFailure { e ->
+                                        Toast.makeText(context, e.message ?: "重命名失败", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "保存",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FiilColors.DarkOnGold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 本地录音删除二次确认弹窗 ────────────────────────────────────────────────
+    deleteTarget?.let { target ->
+        Dialog(onDismissRequest = { deleteTarget = null }) {
+            FiilCard(contentPadding = 16.dp) {
+                Text(
+                    text = "确认删除录音？",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FiilColors.Red,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "将从手机永久删除「${target.name}」，此操作不可撤销。",
+                    fontSize = 12.sp,
+                    color = FiilColors.TextWhite,
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FiilColors.SurfaceDark)
+                            .clickable { deleteTarget = null }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(text = "取消", fontSize = 12.sp, color = FiilColors.GoldDim)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FiilColors.Red)
+                            .clickable {
+                                val ok = DirectBleF048Manager.deleteLocalRecording(target)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "已删除 ${target.name}" else "删除失败",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                deleteTarget = null
+                            }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "确认删除",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FiilColors.TextWhite,
+                        )
+                    }
                 }
             }
         }
