@@ -60,6 +60,7 @@ data class F048DirectState(
     val callAutoRecord: Boolean? = null,
     val liveRecording: Boolean = false,
     val recordingStatus: String = "空闲",
+    val lastSavedLiveFile: File? = null,
     val downloadProgress: String = "",
     val scannedDevices: List<ScannedBleDevice> = emptyList(),
     val deviceFiles: List<F048RecordingProtocol.DeviceAudioFile> = emptyList(),
@@ -117,6 +118,8 @@ object DirectBleF048Manager {
 
     private var liveBuf = ByteArrayOutputStream()
     private var liveLastEmitMs = 0L
+    @Volatile
+    private var liveFilePrefix: String = "f048_live"
 
     @Volatile private var downloadingFile: F048RecordingProtocol.DeviceAudioFile? = null
     private var dlBuf = ByteArrayOutputStream()
@@ -754,7 +757,14 @@ object DirectBleF048Manager {
         f048Inited = true
     }
 
-    fun startLiveRecord() {
+    fun setLiveFilePrefix(prefix: String) {
+        val clean = prefix.trim().replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+        if (clean.isNotEmpty()) liveFilePrefix = clean
+    }
+
+    fun startLiveRecord(filePrefix: String = "f048_live") {
+        setLiveFilePrefix(filePrefix)
+        _state.update { it.copy(lastSavedLiveFile = null) }
         ioExec.execute {
             ensure55aaHandshake()
             liveBuf.reset()
@@ -879,11 +889,13 @@ object DirectBleF048Manager {
                 _state.update { it.copy(liveRecording = false) }
                 if (raw.isNotEmpty()) {
                     val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    val saved = saveOggRecording(raw, "f048_live_$ts")
+                    val prefix = liveFilePrefix.ifBlank { "f048_live" }
+                    val saved = saveOggRecording(raw, "${prefix}_$ts")
                     val secs = raw.size / 2000.0
                     _state.update {
                         it.copy(
                             recordingStatus = "已保存：${saved.name} (${"%.1f".format(secs)}秒)",
+                            lastSavedLiveFile = saved,
                             localRecordings = listLocalRecordings(appCtx!!),
                         )
                     }

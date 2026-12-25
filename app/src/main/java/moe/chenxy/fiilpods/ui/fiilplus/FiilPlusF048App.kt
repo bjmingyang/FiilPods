@@ -109,6 +109,7 @@ fun FiilPlusF048App(
     var showBleDialog by remember { mutableStateOf(false) }
     var showAiResultDialog by remember { mutableStateOf(false) }
     var showInterpretScreen by remember { mutableStateOf(false) }
+    var activeRecordingScene by remember { mutableStateOf<RecordingScene?>(null) }
 
     // AI 转写状态与配置（跨 Tab 共享）
     var aiConfig by remember { mutableStateOf(AiTranscribeClient.loadConfig(context)) }
@@ -210,6 +211,23 @@ fun FiilPlusF048App(
         }
     }
 
+    if (activeRecordingScene != null) {
+        val sc = activeRecordingScene!!
+        FiilPlusSceneRecordScreen(
+            scene = sc,
+            onBack = { activeRecordingScene = null },
+            onSummarizeFile = { f ->
+                activeRecordingScene = null
+                startAiTranscribe(f)
+            },
+            onSummarizeTranscript = { txt ->
+                activeRecordingScene = null
+                startTranscriptSummary(txt)
+            },
+        )
+        return
+    }
+
     if (showInterpretScreen) {
         FiilPlusInterpretScreen(
             onBack = { showInterpretScreen = false },
@@ -260,6 +278,7 @@ fun FiilPlusF048App(
                         onConnectClick = { showBleDialog = true },
                         onTranscribeFile = { startAiTranscribe(it) },
                         onImportAudio = { audioPickerLauncher.launch("audio/*") },
+                        onOpenScene = { activeRecordingScene = it },
                         onOpenInterpret = { showInterpretScreen = true },
                         onOpenAiSettings = { currentTab = FiilPlusTab.SET },
                         onShowLastAiResult = if (aiResultText.isNotBlank()) {
@@ -754,13 +773,15 @@ private fun FiilPlusVoiceTab(
     onConnectClick: () -> Unit,
     onTranscribeFile: (File) -> Unit,
     onImportAudio: () -> Unit,
+    onOpenScene: (RecordingScene) -> Unit,
     onOpenInterpret: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onShowLastAiResult: (() -> Unit)?,
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=本机录音, 2=耳机内录
+    var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=会议, 2=通话, 3=现场, 4=耳机内录
     var sortDesc by remember { mutableStateOf(true) }
+    var showScenePicker by remember { mutableStateOf(false) }
 
     val pulse = rememberInfiniteTransition(label = "rec_pulse")
     val pulseScale by pulse.animateFloat(
@@ -770,9 +791,17 @@ private fun FiilPlusVoiceTab(
         label = "rec_scale",
     )
 
-    val filteredLocal = remember(state.localRecordings, searchQuery, sortDesc) {
+    val filteredLocal = remember(state.localRecordings, searchQuery, sortDesc, filterTab) {
         state.localRecordings
             .filter { searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) }
+            .filter { f ->
+                when (filterTab) {
+                    1 -> RecordingScene.detectFromFileName(f.name) == RecordingScene.MEETING
+                    2 -> RecordingScene.detectFromFileName(f.name) == RecordingScene.CALL
+                    3 -> RecordingScene.detectFromFileName(f.name) == RecordingScene.LIVE
+                    else -> true
+                }
+            }
             .let { list -> if (sortDesc) list.sortedByDescending { it.lastModified() } else list.sortedBy { it.lastModified() } }
     }
     val filteredOnboard = remember(state.deviceFiles, searchQuery) {
@@ -780,8 +809,8 @@ private fun FiilPlusVoiceTab(
             .filter { searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) }
     }
 
-    val showLocal = filterTab == 0 || filterTab == 1
-    val showOnboard = filterTab == 0 || filterTab == 2
+    val showLocal = filterTab != 4
+    val showOnboard = filterTab == 0 || filterTab == 4
     val hasAnyItems = (showLocal && filteredLocal.isNotEmpty()) || (showOnboard && filteredOnboard.isNotEmpty())
 
     Column(
@@ -925,13 +954,49 @@ private fun FiilPlusVoiceTab(
 
             Spacer(Modifier.height(10.dp))
 
-            // ── 分类标签栏 ──────────────────────────────────────────────────────
+            // ── 三大录音场景一步直达卡片（会议录音 / 通话录音 / 现场录音）────────────
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RecordingScene.entries.forEach { sc ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(FiilColors.SurfaceDark)
+                            .border(0.6.dp, FiilColors.GoldTrack, RoundedCornerShape(8.dp))
+                            .clickable { onOpenScene(sc) }
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "${sc.glyph} ${sc.title}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = FiilColors.Gold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = when (sc) {
+                                    RecordingScene.MEETING -> "转写+纪要"
+                                    RecordingScene.CALL -> "通话采集"
+                                    RecordingScene.LIVE -> "现场拾音"
+                                },
+                                fontSize = 9.sp,
+                                color = FiilColors.TextMuted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // ── 分类标签栏（复刻原版 F48RecordingTitleBean 场景分类）────────────────
             FiilSegmentedPill(
-                options = listOf(
-                    "全部 (${filteredLocal.size + filteredOnboard.size})",
-                    "本机录音 (${filteredLocal.size})",
-                    "耳机内录 (${filteredOnboard.size})",
-                ),
+                options = listOf("全部", "会议", "通话", "现场", "耳机内录"),
                 selectedIndex = filterTab,
                 onSelect = { filterTab = it },
             )
@@ -1086,17 +1151,32 @@ private fun FiilPlusVoiceTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = file.name,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isPlaying) FiilColors.Gold else FiilColors.TextWhite,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val scBadge = RecordingScene.detectFromFileName(file.name)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (scBadge != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(FiilColors.Gold.copy(alpha = 0.2f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(text = scBadge.shortLabel, fontSize = 9.sp, color = FiilColors.Gold)
+                                                }
+                                                Spacer(Modifier.width(5.dp))
+                                            }
+                                            Text(
+                                                text = file.name,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isPlaying) FiilColors.Gold else FiilColors.TextWhite,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Spacer(Modifier.height(3.dp))
+                                        val fmtTag = if (file.name.endsWith(".wav", ignoreCase = true)) "WAV 16kHz" else "OGG Opus"
                                         Text(
-                                            text = String.format(Locale.US, "%s · %.1f KB · OGG Opus", timeStr, file.length() / 1024.0),
+                                            text = String.format(Locale.US, "%s · %.1f KB · %s", timeStr, file.length() / 1024.0, fmtTag),
                                             fontSize = 11.sp,
                                             color = FiilColors.TextMuted,
                                         )
@@ -1142,6 +1222,61 @@ private fun FiilPlusVoiceTab(
 
         Spacer(Modifier.height(12.dp))
 
+        // ── 场景选择浮条（点红点展开）────────────────────────────────────────────
+        if (showScenePicker && !state.liveRecording) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(FiilColors.Card)
+                    .border(0.8.dp, FiilColors.Gold, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                RecordingScene.entries.forEach { sc ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(FiilColors.SurfaceDark)
+                            .clickable {
+                                showScenePicker = false
+                                onOpenScene(sc)
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "${sc.glyph} ${sc.title}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FiilColors.Gold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(FiilColors.Gold)
+                        .clickable {
+                            showScenePicker = false
+                            onOpenInterpret()
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "同声传译",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = FiilColors.DarkOnGold,
+                    )
+                }
+            }
+        }
+
         // ── 底部居中 60dp 原版绯红录音大按钮（ivStartRecording）───────────────────
         Box(
             modifier = Modifier
@@ -1165,12 +1300,10 @@ private fun FiilPlusVoiceTab(
                     .background(FiilColors.Card)
                     .border(2.5.dp, if (state.liveRecording) FiilColors.Red else FiilColors.Gold, CircleShape)
                     .clickable {
-                        if (!state.connected) {
-                            onConnectClick()
-                        } else if (state.liveRecording) {
+                        if (state.liveRecording) {
                             DirectBleF048Manager.stopLiveRecord()
                         } else {
-                            DirectBleF048Manager.startLiveRecord()
+                            showScenePicker = !showScenePicker
                         }
                     },
                 contentAlignment = Alignment.Center,
