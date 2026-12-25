@@ -39,6 +39,8 @@ data class ScannedBleDevice(
 
 data class F048DirectState(
     val connected: Boolean = false,
+    val isGenericHeadset: Boolean = false,
+    val genericBattery: Int? = null,
     val connecting: Boolean = false,
     val scanning: Boolean = false,
     val address: String = "",
@@ -269,39 +271,88 @@ object DirectBleF048Manager {
     }.toTypedArray()
 
     /**
-     * 自动从手机「已配对设备 + 当前已连接 GATT 设备」中查找 FIIL 耳机（自动把 B0:F1:A3 经典地址转换为 FF:F1:A3 BLE 地址）。
-     * 用户完全无需手动输入蓝牙 MAC 地址。
+     * 查找已配对的蓝牙音频耳机：FIIL 耳机排在最前，其余品牌耳机标记为「通用蓝牙」一并列出。
      */
     fun findPairedFiilDevices(context: Context): List<ScannedBleDevice> {
         if (!hasBleConnectPermission(context)) return emptyList()
         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return emptyList()
         val adapter = bm.adapter ?: return emptyList()
-        val found = LinkedHashMap<String, ScannedBleDevice>()
+        val fiilFound = LinkedHashMap<String, ScannedBleDevice>()
+        val genericFound = LinkedHashMap<String, ScannedBleDevice>()
 
-        fun addIfFiil(nameRaw: String?, addrRaw: String?, tag: String, rssi: Int) {
-            val addr = addrRaw?.uppercase(Locale.US) ?: return
-            val name = nameRaw?.trim().orEmpty()
+        fun classifyAndAdd(dev: BluetoothDevice, tag: String, rssi: Int) {
+            val addr = dev.address?.uppercase(Locale.US) ?: return
+            val name = dev.name?.trim().orEmpty()
             val isFiil = name.contains("FIIL", ignoreCase = true) || FIIL_OUIS.any { addr.startsWith(it) }
-            if (!isFiil) return
-            val displayName = name.removePrefix("LE-").ifBlank { "FIIL GS Links" }
-            if (!found.containsKey(addr)) {
-                found[addr] = ScannedBleDevice(addr, "$displayName · $tag", rssi, true)
+            if (isFiil) {
+                val displayName = name.removePrefix("LE-").ifBlank { "FIIL GS Links" }
+                if (!fiilFound.containsKey(addr)) {
+                    fiilFound[addr] = ScannedBleDevice(addr, "$displayName · $tag", rssi, true)
+                }
+            } else {
+                val major = runCatching { dev.bluetoothClass?.majorDeviceClass }.getOrNull()
+                val isAudio = major == android.bluetooth.BluetoothClass.Device.Major.AUDIO_VIDEO ||
+                    name.contains("Pods", ignoreCase = true) ||
+                    name.contains("Buds", ignoreCase = true) ||
+                    name.contains("Sony", ignoreCase = true) ||
+                    name.contains("WH-", ignoreCase = true) ||
+                    name.contains("WF-", ignoreCase = true) ||
+                    name.contains("FreeBuds", ignoreCase = true) ||
+                    name.contains("Shokz", ignoreCase = true) ||
+                    name.contains("Headphone", ignoreCase = true) ||
+                    name.contains("Ear", ignoreCase = true)
+                if (isAudio && !genericFound.containsKey(addr)) {
+                    val displayName = name.ifBlank { addr }
+                    genericFound[addr] = ScannedBleDevice(addr, "$displayName · 通用蓝牙", rssi, false)
+                }
             }
         }
 
-        // 1. 已连接的 GATT 设备优先
         runCatching {
             bm.getConnectedDevices(BluetoothProfile.GATT).forEach { dev ->
-                addIfFiil(dev.name, dev.address, "系统已连接", -40)
+                classifyAndAdd(dev, "系统已连接", -40)
             }
         }
-        // 2. 系统已配对蓝牙列表（包含经典蓝牙配对的 FIIL GS Links）
         runCatching {
             adapter.bondedDevices?.forEach { dev ->
-                addIfFiil(dev.name, dev.address, "手机已配对", -55)
+                classifyAndAdd(dev, "手机已配对", -55)
             }
         }
-        return found.values.toList()
+        return fiilFound.values.toList() + genericFound.values.toList()
+    }
+
+    private fun readStandardBtBattery(dev: BluetoothDevice): Int? = runCatching {
+        val m = dev.javaClass.getMethod("getBatteryLevel")
+        val v = m.invoke(dev) as? Int ?: -1
+        if (v in 0..100) v else null
+    }.getOrNull()
+
+    fun connectGeneric(context: Context, address: String, displayName: String? = null) {
+        init(context)
+        if (!hasBleConnectPermission(context)) {
+            _state.update { it.copy(statusText = "缺少「附近设备」蓝牙权限，请授权后重试") }
+            return
+        }
+        disconnect()
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val dev = runCatching { bm?.adapter?.getRemoteDevice(address.uppercase(Locale.US)) }.getOrNull()
+        val cleanName = (displayName ?: dev?.name ?: "通用蓝牙耳机")
+            .substringBefore(" · ")
+            .ifBlank { "通用蓝牙耳机" }
+        val bat = dev?.let { readStandardBtBattery(it) }
+        logLine("已切换至通用蓝牙耳机模式：$cleanName ($address) 电量=${bat ?: "未知"}")
+        _state.update {
+            it.copy(
+                connected = true,
+                isGenericHeadset = true,
+                genericBattery = bat,
+                connecting = false,
+                address = address.uppercase(Locale.US),
+                deviceName = cleanName,
+                firmware = "通用蓝牙",
+                statusText = "已连接通用蓝牙耳机 · 支持同声传译 / 三场景录音 / AI 纪要",
+            )
+        }
     }
 
     /**
@@ -343,17 +394,9 @@ object DirectBleF048Manager {
         }
         stopScan(context)
         scanMap.clear()
-        // 把已配对设备中的 FIIL 设备预置进列表（保留经典蓝牙真实地址，优先走原厂 SPP RFCOMM 秒连）
-        runCatching {
-            adapter.bondedDevices?.forEach { dev ->
-                val n = dev.name ?: ""
-                val addr = dev.address.uppercase(Locale.US)
-                val isFiil = n.contains("FIIL", ignoreCase = true) || FIIL_OUIS.any { addr.startsWith(it) }
-                if (isFiil) {
-                    val label = n.removePrefix("LE-").ifBlank { "FIIL GS Links" }
-                    scanMap[addr] = ScannedBleDevice(addr, "$label · 手机已配对", -45, true)
-                }
-            }
+        // 把已配对设备中的 FIIL 与其他品牌蓝牙耳机预置进列表
+        findPairedFiilDevices(context).forEach { dev ->
+            scanMap[dev.address] = dev
         }
         _state.update {
             it.copy(
@@ -578,6 +621,8 @@ object DirectBleF048Manager {
         _state.update {
             it.copy(
                 connected = false,
+                isGenericHeadset = false,
+                genericBattery = null,
                 connecting = false,
                 liveRecording = false,
                 statusText = "未连接",

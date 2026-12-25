@@ -351,7 +351,7 @@ fun FiilPlusSceneRecordScreen(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (bleState.connected) {
+        if (bleState.connected && !bleState.isGenericHeadset) {
             useHeadphoneBle = true
             isRecordingLocal = true
             statusTip = "正在通过 FIIL 耳机采集「${scene.title}」…"
@@ -363,7 +363,11 @@ fun FiilPlusSceneRecordScreen(
         } else {
             useHeadphoneBle = false
             isRecordingLocal = true
-            statusTip = "耳机未连接，已自动使用本机麦克风「${scene.title}」…"
+            statusTip = if (bleState.isGenericHeadset) {
+                "通用蓝牙模式：已通过系统音频采集「${scene.title}」…"
+            } else {
+                "耳机未连接，已自动使用本机麦克风「${scene.title}」…"
+            }
             startMicCaptureAndAsr(recordToWav = true)
         }
     }

@@ -25,14 +25,19 @@ import java.util.UUID
 object AiTranscribeClient {
 
     const val PROVIDER_GEMINI = "gemini"
+    const val PROVIDER_QWEN = "qwen"
+    const val PROVIDER_DOUBAO = "doubao"
     const val PROVIDER_OPENAI_AUDIO = "openai_audio"
     const val PROVIDER_OPENAI_WHISPER = "openai_whisper"
 
     private const val PREFS = "f048_ai_config"
     private const val GEMINI_INLINE_LIMIT = 18 * 1024 * 1024
+    private const val QWEN_AUDIO_LIMIT = 10 * 1024 * 1024
 
     val PROVIDER_LABELS = linkedMapOf(
         PROVIDER_GEMINI to "Google Gemini（原生音频）",
+        PROVIDER_QWEN to "阿里云通义千问 Qwen（国内直连）",
+        PROVIDER_DOUBAO to "火山引擎豆包 Doubao（国内直连）",
         PROVIDER_OPENAI_AUDIO to "OpenAI 兼容（多模态直传）",
         PROVIDER_OPENAI_WHISPER to "OpenAI 兼容（Whisper + LLM）",
     )
@@ -48,6 +53,12 @@ object AiTranscribeClient {
         val geminiApiKey: String = "",
         val geminiBaseUrl: String = "https://generativelanguage.googleapis.com",
         val geminiModel: String = "gemini-2.5-flash",
+        val qwenApiKey: String = "",
+        val qwenBaseUrl: String = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        val qwenModel: String = "qwen-omni-turbo",
+        val doubaoApiKey: String = "",
+        val doubaoBaseUrl: String = "https://ark.cn-beijing.volces.com/api/v3",
+        val doubaoModel: String = "doubao-1-5-pro-32k-250115",
         val openaiApiKey: String = "",
         val openaiBaseUrl: String = "https://api.openai.com/v1",
         val openaiModel: String = "gpt-4o-audio-preview",
@@ -69,6 +80,14 @@ object AiTranscribeClient {
             geminiBaseUrl = sp.getString("geminiBaseUrl", "https://generativelanguage.googleapis.com")
                 ?: "https://generativelanguage.googleapis.com",
             geminiModel = sp.getString("geminiModel", "gemini-2.5-flash") ?: "gemini-2.5-flash",
+            qwenApiKey = sp.getString("qwenApiKey", "") ?: "",
+            qwenBaseUrl = sp.getString("qwenBaseUrl", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+                ?: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            qwenModel = sp.getString("qwenModel", "qwen-omni-turbo") ?: "qwen-omni-turbo",
+            doubaoApiKey = sp.getString("doubaoApiKey", "") ?: "",
+            doubaoBaseUrl = sp.getString("doubaoBaseUrl", "https://ark.cn-beijing.volces.com/api/v3")
+                ?: "https://ark.cn-beijing.volces.com/api/v3",
+            doubaoModel = sp.getString("doubaoModel", "doubao-1-5-pro-32k-250115") ?: "doubao-1-5-pro-32k-250115",
             openaiApiKey = sp.getString("openaiApiKey", "") ?: "",
             openaiBaseUrl = sp.getString("openaiBaseUrl", "https://api.openai.com/v1")
                 ?: "https://api.openai.com/v1",
@@ -91,6 +110,12 @@ object AiTranscribeClient {
             .putString("geminiApiKey", cfg.geminiApiKey)
             .putString("geminiBaseUrl", cfg.geminiBaseUrl)
             .putString("geminiModel", cfg.geminiModel)
+            .putString("qwenApiKey", cfg.qwenApiKey)
+            .putString("qwenBaseUrl", cfg.qwenBaseUrl)
+            .putString("qwenModel", cfg.qwenModel)
+            .putString("doubaoApiKey", cfg.doubaoApiKey)
+            .putString("doubaoBaseUrl", cfg.doubaoBaseUrl)
+            .putString("doubaoModel", cfg.doubaoModel)
             .putString("openaiApiKey", cfg.openaiApiKey)
             .putString("openaiBaseUrl", cfg.openaiBaseUrl)
             .putString("openaiModel", cfg.openaiModel)
@@ -160,14 +185,279 @@ object AiTranscribeClient {
         audioFile: File,
         cfg: Config,
         onProgress: (String) -> Unit,
+    ): String = transcribeAndSummarize(audioFile, cfg, onProgress, null)
+
+    fun transcribeAndSummarize(
+        audioFile: File,
+        cfg: Config,
+        onProgress: (String) -> Unit,
+        context: Context?,
     ): String {
         if (!audioFile.exists()) throw IllegalArgumentException("录音文件不存在：${audioFile.name}")
         return when (cfg.provider) {
             PROVIDER_GEMINI -> runGemini(audioFile, cfg, onProgress)
+            PROVIDER_QWEN -> runQwen(context, audioFile, cfg, onProgress)
+            PROVIDER_DOUBAO -> runDoubao(context, audioFile, cfg, onProgress)
             PROVIDER_OPENAI_AUDIO -> runOpenAiAudio(audioFile, cfg, onProgress)
             PROVIDER_OPENAI_WHISPER -> runOpenAiWhisper(audioFile, cfg, onProgress)
             else -> throw IllegalArgumentException("不支持的模型引擎：${cfg.provider}")
         }
+    }
+
+    private fun runQwen(context: Context?, file: File, cfg: Config, onProgress: (String) -> Unit): String {
+        val key = cfg.qwenApiKey.trim()
+        if (key.isEmpty()) throw IllegalStateException("请先配置阿里云百炼 Qwen API Key")
+        val base = cfg.qwenBaseUrl.trim().trimEnd('/').ifEmpty { "https://dashscope.aliyuncs.com/compatible-mode/v1" }
+        val model = cfg.qwenModel.trim().ifEmpty { "qwen-omni-turbo" }
+        val (mime, fmt) = guessMimeAndFmt(file)
+        val raw = file.readBytes()
+
+        val isAudioCapableModel = model.contains("omni", ignoreCase = true) || model.contains("audio", ignoreCase = true)
+        val directSupportedFmt = fmt == "wav" || fmt == "mp3"
+
+        if (isAudioCapableModel && directSupportedFmt && raw.size <= QWEN_AUDIO_LIMIT) {
+            try {
+                onProgress("正在调用阿里云 $model 原生解析音频 (${raw.size / 1024} KB)…")
+                val dataUrl = "data:$mime;base64,${Base64.encodeToString(raw, Base64.NO_WRAP)}"
+                val body = JSONObject()
+                    .put("model", model)
+                    .put("modalities", JSONArray().put("text"))
+                    .put(
+                        "messages",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put(
+                                    "content",
+                                    JSONArray()
+                                        .put(
+                                            JSONObject()
+                                                .put("type", "input_audio")
+                                                .put(
+                                                    "input_audio",
+                                                    JSONObject()
+                                                        .put("data", dataUrl)
+                                                        .put("format", fmt),
+                                                ),
+                                        )
+                                        .put(JSONObject().put("type", "text").put("text", cfg.prompt.ifBlank { DEFAULT_PROMPT })),
+                                ),
+                        ),
+                    ).toString().toByteArray(Charsets.UTF_8)
+
+                val (_, resp) = httpRequest(
+                    "$base/chat/completions",
+                    headers = mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/json"),
+                    body = body,
+                    proxyUrl = cfg.proxyUrl,
+                )
+                return parseOpenAiChat(resp)
+            } catch (e: Exception) {
+                if (context == null) throw e
+                onProgress("原生音频直传受限，自动切换为「本地 Sherpa 离线转写 + Qwen 总结」…")
+            }
+        }
+
+        val ctx = context ?: throw IllegalStateException("当前音频格式/模型需要本机 Sherpa 离线转写支持")
+        val transcript = transcribeAudioLocally(ctx, file, onProgress)
+        val summary = summarizeTranscriptText(transcript, cfg, onProgress)
+        return "$summary\n\n---\n\n### 本地离线转写原稿 (Sherpa-ONNX)\n\n$transcript"
+    }
+
+    private fun runDoubao(context: Context?, file: File, cfg: Config, onProgress: (String) -> Unit): String {
+        val key = cfg.doubaoApiKey.trim()
+        if (key.isEmpty()) throw IllegalStateException("请先配置火山引擎豆包 API Key")
+        val ctx = context ?: throw IllegalStateException("豆包总结音频需要本机 Sherpa 离线转写支持")
+        val transcript = transcribeAudioLocally(ctx, file, onProgress)
+        val summary = summarizeTranscriptText(transcript, cfg, onProgress)
+        return "$summary\n\n---\n\n### 本地离线转写原稿 (Sherpa-ONNX)\n\n$transcript"
+    }
+
+    /**
+     * 使用本机已安装的 Sherpa-ONNX 离线流式模型（优先 557M fp32，回退 128M int8）将 .wav / .ogg / .mp3 / .m4a 解码并转写为文本，
+     * 供火山豆包 / 阿里云 Qwen 文本大模型零门槛生成结构化会议纪要。
+     */
+    private fun transcribeAudioLocally(context: Context, file: File, onProgress: (String) -> Unit): String {
+        onProgress("步骤 1/2：正在使用本机 Sherpa-ONNX 离线转写音频…")
+        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
+        val modelChoice = listOf(SherpaAsrModel.X_ASR_FP32, SherpaAsrModel.X_ASR_INT8).firstOrNull { m ->
+            val d = File(baseDir, m.folderRel)
+            File(d, m.encoderFile).exists() && File(d, m.decoderFile).exists() &&
+                File(d, m.joinerFile).exists() && File(d, "tokens.txt").exists()
+        } ?: throw IllegalStateException("未检测到本机 Sherpa 离线语音模型，请先到「同声传译」页一键下载离线模型")
+
+        val pcmFloats = decodeAudioTo16kMonoFloat(file)
+        if (pcmFloats.isEmpty()) throw RuntimeException("音频解码为空，请确认文件未损坏")
+
+        val d = File(baseDir, modelChoice.folderRel)
+        val recCfg = com.k2fsa.sherpa.onnx.OnlineRecognizerConfig(
+            featConfig = com.k2fsa.sherpa.onnx.FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = com.k2fsa.sherpa.onnx.OnlineModelConfig(
+                transducer = com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig(
+                    encoder = File(d, modelChoice.encoderFile).absolutePath,
+                    decoder = File(d, modelChoice.decoderFile).absolutePath,
+                    joiner = File(d, modelChoice.joinerFile).absolutePath,
+                ),
+                tokens = File(d, "tokens.txt").absolutePath,
+                numThreads = 4,
+                debug = false,
+                provider = "cpu",
+            ),
+            endpointConfig = com.k2fsa.sherpa.onnx.EndpointConfig(
+                rule1 = com.k2fsa.sherpa.onnx.EndpointRule(false, 2.4f, 0f),
+                rule2 = com.k2fsa.sherpa.onnx.EndpointRule(true, 1.0f, 0f),
+                rule3 = com.k2fsa.sherpa.onnx.EndpointRule(false, 0f, 20f),
+            ),
+            enableEndpoint = true,
+            decodingMethod = "greedy_search",
+        )
+
+        val recognizer = com.k2fsa.sherpa.onnx.OnlineRecognizer(assetManager = null, config = recCfg)
+        val stream = recognizer.createStream()
+        val sb = StringBuilder()
+        try {
+            val chunk = 16000 // 1s
+            var offset = 0
+            while (offset < pcmFloats.size) {
+                val end = minOf(offset + chunk, pcmFloats.size)
+                stream.acceptWaveform(pcmFloats.copyOfRange(offset, end), 16000)
+                while (recognizer.isReady(stream)) recognizer.decode(stream)
+                if (recognizer.isEndpoint(stream)) {
+                    val t = recognizer.getResult(stream).text.trim()
+                    if (t.isNotEmpty()) sb.append(t).append("\n")
+                    recognizer.reset(stream)
+                }
+                offset = end
+            }
+            stream.inputFinished()
+            while (recognizer.isReady(stream)) recognizer.decode(stream)
+            val tail = recognizer.getResult(stream).text.trim()
+            if (tail.isNotEmpty()) sb.append(tail)
+        } finally {
+            runCatching { stream.release() }
+            runCatching { recognizer.release() }
+        }
+        val text = sb.toString().trim()
+        if (text.isEmpty()) throw RuntimeException("离线转写未识别到有效人声，请确认录音清晰")
+        return text
+    }
+
+    private fun decodeAudioTo16kMonoFloat(file: File): FloatArray {
+        if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44) {
+            val bytes = file.readBytes()
+            val bb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val sampleRate = bb.getInt(24)
+            val channels = bb.getShort(22).toInt().coerceAtLeast(1)
+            val pcmStart = 44
+            val frameCount = (bytes.size - pcmStart) / (2 * channels)
+            val mono = FloatArray(frameCount)
+            var idx = pcmStart
+            for (i in 0 until frameCount) {
+                var sum = 0f
+                for (c in 0 until channels) {
+                    val lo = bytes[idx++].toInt() and 0xFF
+                    val hi = bytes[idx++].toInt()
+                    sum += ((hi shl 8) or lo).toShort() / 32768.0f
+                }
+                mono[i] = sum / channels
+            }
+            return if (sampleRate == 16000) mono else resampleLinear(mono, sampleRate, 16000)
+        }
+
+        val extractor = android.media.MediaExtractor()
+        extractor.setDataSource(file.absolutePath)
+        var trackIdx = -1
+        var format: android.media.MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val m = f.getString(android.media.MediaFormat.KEY_MIME) ?: ""
+            if (m.startsWith("audio/")) {
+                trackIdx = i
+                format = f
+                break
+            }
+        }
+        if (trackIdx < 0 || format == null) {
+            extractor.release()
+            throw RuntimeException("无法识别音频轨道：${file.name}")
+        }
+        extractor.selectTrack(trackIdx)
+        val mime = format.getString(android.media.MediaFormat.KEY_MIME)!!
+        val srcRate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+        val srcCh = format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+
+        val codec = android.media.MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+
+        val pcmOut = ByteArrayOutputStream()
+        val info = android.media.MediaCodec.BufferInfo()
+        var eosIn = false
+        var eosOut = false
+        try {
+            while (!eosOut) {
+                if (!eosIn) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)!!
+                        val sz = extractor.readSampleData(buf, 0)
+                        if (sz < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosIn = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        val chunk = ByteArray(info.size)
+                        outBuf.position(info.offset)
+                        outBuf.get(chunk)
+                        pcmOut.write(chunk)
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        eosOut = true
+                    }
+                }
+            }
+        } finally {
+            runCatching { codec.stop(); codec.release() }
+            runCatching { extractor.release() }
+        }
+        val raw = pcmOut.toByteArray()
+        val frames = raw.size / (2 * srcCh)
+        val mono = FloatArray(frames)
+        var pos = 0
+        for (i in 0 until frames) {
+            var sum = 0f
+            for (c in 0 until srcCh) {
+                val lo = raw[pos++].toInt() and 0xFF
+                val hi = raw[pos++].toInt()
+                sum += ((hi shl 8) or lo).toShort() / 32768.0f
+            }
+            mono[i] = sum / srcCh
+        }
+        return if (srcRate == 16000) mono else resampleLinear(mono, srcRate, 16000)
+    }
+
+    private fun resampleLinear(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
+        if (input.isEmpty() || srcRate <= 0 || srcRate == dstRate) return input
+        val outLen = ((input.size.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        for (i in 0 until outLen) {
+            val srcPos = i * ratio
+            val i0 = srcPos.toInt().coerceIn(0, input.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(input.lastIndex)
+            val frac = (srcPos - i0).toFloat()
+            out[i] = input[i0] * (1f - frac) + input[i1] * frac
+        }
+        return out
     }
 
     private fun runGemini(file: File, cfg: Config, onProgress: (String) -> Unit): String {
@@ -398,6 +688,46 @@ object AiTranscribeClient {
                     if (t.isNotEmpty()) sb.append(t).append("\n")
                 }
                 sb.toString().trim()
+            }
+            PROVIDER_QWEN -> {
+                val key = cfg.qwenApiKey.trim()
+                if (key.isEmpty()) throw IllegalStateException("请先在「设置 → AI 转写模型配置」中填写阿里云 Qwen API Key")
+                val base = cfg.qwenBaseUrl.trim().trimEnd('/').ifEmpty { "https://dashscope.aliyuncs.com/compatible-mode/v1" }
+                val model = cfg.qwenModel.trim().ifEmpty { "qwen-plus" }
+                onProgress("正在调用阿里云通义千问 ($model) 生成会议纪要…")
+                val chatBody = JSONObject()
+                    .put("model", model)
+                    .put(
+                        "messages",
+                        JSONArray().put(JSONObject().put("role", "user").put("content", promptText)),
+                    ).toString().toByteArray(Charsets.UTF_8)
+                val (_, chatResp) = httpRequest(
+                    "$base/chat/completions",
+                    headers = mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/json"),
+                    body = chatBody,
+                    proxyUrl = cfg.proxyUrl,
+                )
+                parseOpenAiChat(chatResp)
+            }
+            PROVIDER_DOUBAO -> {
+                val key = cfg.doubaoApiKey.trim()
+                if (key.isEmpty()) throw IllegalStateException("请先在「设置 → AI 转写模型配置」中填写火山引擎豆包 API Key")
+                val base = cfg.doubaoBaseUrl.trim().trimEnd('/').ifEmpty { "https://ark.cn-beijing.volces.com/api/v3" }
+                val model = cfg.doubaoModel.trim().ifEmpty { "doubao-1-5-pro-32k-250115" }
+                onProgress("正在调用火山引擎豆包 ($model) 生成会议纪要…")
+                val chatBody = JSONObject()
+                    .put("model", model)
+                    .put(
+                        "messages",
+                        JSONArray().put(JSONObject().put("role", "user").put("content", promptText)),
+                    ).toString().toByteArray(Charsets.UTF_8)
+                val (_, chatResp) = httpRequest(
+                    "$base/chat/completions",
+                    headers = mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/json"),
+                    body = chatBody,
+                    proxyUrl = cfg.proxyUrl,
+                )
+                parseOpenAiChat(chatResp)
             }
             else -> {
                 val llmKey = cfg.whisperLlmApiKey.trim()

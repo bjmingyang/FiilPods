@@ -126,6 +126,8 @@ fun FiilPlusF048App(
     fun startAiTranscribe(file: File) {
         if (aiBusy) return
         val activeKey = when (aiConfig.provider) {
+            AiTranscribeClient.PROVIDER_QWEN -> aiConfig.qwenApiKey
+            AiTranscribeClient.PROVIDER_DOUBAO -> aiConfig.doubaoApiKey
             AiTranscribeClient.PROVIDER_OPENAI_AUDIO -> aiConfig.openaiApiKey
             AiTranscribeClient.PROVIDER_OPENAI_WHISPER -> aiConfig.whisperApiKey
             else -> aiConfig.geminiApiKey
@@ -143,9 +145,9 @@ fun FiilPlusF048App(
         scope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
-                    AiTranscribeClient.transcribeAndSummarize(file, aiConfig) { progress ->
+                    AiTranscribeClient.transcribeAndSummarize(file, aiConfig, { progress ->
                         scope.launch(Dispatchers.Main) { aiStatus = progress }
-                    }
+                    }, context)
                 }
                 aiResultText = res
                 aiStatus = "转写与摘要完成（${res.length} 字）"
@@ -527,18 +529,20 @@ private fun FiilPlusHomeTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "FIIL",
-                    fontSize = 36.sp,
+                    text = if (state.isGenericHeadset) "通用蓝牙" else "FIIL",
+                    fontSize = if (state.isGenericHeadset) 28.sp else 36.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 4.sp,
+                    letterSpacing = if (state.isGenericHeadset) 1.sp else 4.sp,
                     color = FiilColors.Gold,
                 )
                 Text(
-                    text = "GS Links",
-                    fontSize = 20.sp,
+                    text = if (state.isGenericHeadset) state.deviceName.ifBlank { "蓝牙耳机" } else "GS Links",
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Light,
-                    letterSpacing = 1.5.sp,
+                    letterSpacing = 1.sp,
                     color = FiilColors.Gold.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
                 Box(
@@ -550,10 +554,11 @@ private fun FiilPlusHomeTab(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = if (state.connected) {
-                            "固件 v${state.firmware.ifBlank { "--" }} · 在线"
-                        } else {
-                            "点击连接耳机"
+                        text = when {
+                            state.connected && state.isGenericHeadset ->
+                                "通用蓝牙模式${state.genericBattery?.let { " · 电量 $it%" } ?: " · 在线"}"
+                            state.connected -> "固件 v${state.firmware.ifBlank { "--" }} · 在线"
+                            else -> "点击连接耳机"
                         },
                         fontSize = 11.sp,
                         color = FiilColors.Gold,
@@ -1876,6 +1881,12 @@ private fun FiilPlusSetTab(
     var geminiApiKey by remember(aiConfig) { mutableStateOf(aiConfig.geminiApiKey) }
     var geminiModel by remember(aiConfig) { mutableStateOf(aiConfig.geminiModel) }
     var geminiBaseUrl by remember(aiConfig) { mutableStateOf(aiConfig.geminiBaseUrl) }
+    var qwenApiKey by remember(aiConfig) { mutableStateOf(aiConfig.qwenApiKey) }
+    var qwenModel by remember(aiConfig) { mutableStateOf(aiConfig.qwenModel) }
+    var qwenBaseUrl by remember(aiConfig) { mutableStateOf(aiConfig.qwenBaseUrl) }
+    var doubaoApiKey by remember(aiConfig) { mutableStateOf(aiConfig.doubaoApiKey) }
+    var doubaoModel by remember(aiConfig) { mutableStateOf(aiConfig.doubaoModel) }
+    var doubaoBaseUrl by remember(aiConfig) { mutableStateOf(aiConfig.doubaoBaseUrl) }
     var openaiApiKey by remember(aiConfig) { mutableStateOf(aiConfig.openaiApiKey) }
     var openaiModel by remember(aiConfig) { mutableStateOf(aiConfig.openaiModel) }
     var openaiBaseUrl by remember(aiConfig) { mutableStateOf(aiConfig.openaiBaseUrl) }
@@ -2079,7 +2090,7 @@ private fun FiilPlusSetTab(
             Text(text = "AI 转写与摘要模型配置", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = FiilColors.Gold)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "替代原厂云端：支持 Google Gemini、OpenAI 多模态及 Whisper+LLM（配置仅保存在本机）。",
+                text = "支持 Google Gemini、阿里云通义千问 Qwen、火山引擎豆包 Doubao、OpenAI 多模态与 Whisper+LLM（配置仅存本机）。",
                 fontSize = 11.sp,
                 color = FiilColors.Gold.copy(alpha = 0.78f),
             )
@@ -2087,22 +2098,47 @@ private fun FiilPlusSetTab(
             FiilGoldDivider()
             Spacer(Modifier.height(12.dp))
 
-            val providerIdx = when (provider) {
-                AiTranscribeClient.PROVIDER_OPENAI_AUDIO -> 1
-                AiTranscribeClient.PROVIDER_OPENAI_WHISPER -> 2
-                else -> 0
-            }
-            FiilSegmentedPill(
-                options = listOf("Gemini", "OpenAI多模态", "Whisper+LLM"),
-                selectedIndex = providerIdx,
-                onSelect = { idx ->
-                    provider = when (idx) {
-                        1 -> AiTranscribeClient.PROVIDER_OPENAI_AUDIO
-                        2 -> AiTranscribeClient.PROVIDER_OPENAI_WHISPER
-                        else -> AiTranscribeClient.PROVIDER_GEMINI
-                    }
-                },
+            val allProviders = listOf(
+                AiTranscribeClient.PROVIDER_GEMINI to "Gemini",
+                AiTranscribeClient.PROVIDER_QWEN to "通义千问 Qwen",
+                AiTranscribeClient.PROVIDER_DOUBAO to "火山豆包",
+                AiTranscribeClient.PROVIDER_OPENAI_AUDIO to "OpenAI多模态",
+                AiTranscribeClient.PROVIDER_OPENAI_WHISPER to "Whisper+LLM",
             )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                allProviders.chunked(3).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rowItems.forEach { (pid, label) ->
+                            val active = provider == pid
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) FiilColors.Gold else FiilColors.SurfaceDark)
+                                    .border(
+                                        0.5.dp,
+                                        if (active) FiilColors.Gold else FiilColors.GoldTrack,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable { provider = pid },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (active) FiilColors.DarkOnGold else FiilColors.Gold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
 
             when (provider) {
@@ -2129,6 +2165,56 @@ private fun FiilPlusSetTab(
                         value = geminiBaseUrl,
                         onValueChange = { geminiBaseUrl = it },
                         placeholder = "https://generativelanguage.googleapis.com",
+                    )
+                }
+                AiTranscribeClient.PROVIDER_QWEN -> {
+                    FiilDarkInput(
+                        label = "阿里云百炼 API Key (DashScope)",
+                        value = qwenApiKey,
+                        onValueChange = { qwenApiKey = it },
+                        placeholder = "sk-...",
+                        isPassword = !showKey,
+                        trailingText = if (showKey) "隐藏" else "显示",
+                        onTrailingClick = { showKey = !showKey },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FiilDarkInput(
+                        label = "千问模型（音频直传用 qwen-omni-turbo，纯文本用 qwen-plus）",
+                        value = qwenModel,
+                        onValueChange = { qwenModel = it },
+                        placeholder = "qwen-omni-turbo",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FiilDarkInput(
+                        label = "Base URL（国内直连免代理）",
+                        value = qwenBaseUrl,
+                        onValueChange = { qwenBaseUrl = it },
+                        placeholder = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    )
+                }
+                AiTranscribeClient.PROVIDER_DOUBAO -> {
+                    FiilDarkInput(
+                        label = "火山引擎方舟 API Key (Ark)",
+                        value = doubaoApiKey,
+                        onValueChange = { doubaoApiKey = it },
+                        placeholder = "填入火山方舟 API Key",
+                        isPassword = !showKey,
+                        trailingText = if (showKey) "隐藏" else "显示",
+                        onTrailingClick = { showKey = !showKey },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FiilDarkInput(
+                        label = "豆包模型 ID 或接入点 (ep-xxxx)",
+                        value = doubaoModel,
+                        onValueChange = { doubaoModel = it },
+                        placeholder = "doubao-1-5-pro-32k-250115",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FiilDarkInput(
+                        label = "Base URL（自动搭配本机 Sherpa 离线转写 + 豆包纪要）",
+                        value = doubaoBaseUrl,
+                        onValueChange = { doubaoBaseUrl = it },
+                        placeholder = "https://ark.cn-beijing.volces.com/api/v3",
                     )
                 }
                 AiTranscribeClient.PROVIDER_OPENAI_AUDIO -> {
@@ -2218,6 +2304,12 @@ private fun FiilPlusSetTab(
                                 geminiApiKey = geminiApiKey.trim(),
                                 geminiModel = geminiModel.trim().ifBlank { "gemini-2.5-flash" },
                                 geminiBaseUrl = geminiBaseUrl.trim().ifBlank { "https://generativelanguage.googleapis.com" },
+                                qwenApiKey = qwenApiKey.trim(),
+                                qwenModel = qwenModel.trim().ifBlank { "qwen-omni-turbo" },
+                                qwenBaseUrl = qwenBaseUrl.trim().ifBlank { "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+                                doubaoApiKey = doubaoApiKey.trim(),
+                                doubaoModel = doubaoModel.trim().ifBlank { "doubao-1-5-pro-32k-250115" },
+                                doubaoBaseUrl = doubaoBaseUrl.trim().ifBlank { "https://ark.cn-beijing.volces.com/api/v3" },
                                 openaiApiKey = openaiApiKey.trim(),
                                 openaiModel = openaiModel.trim().ifBlank { "gpt-4o-audio-preview" },
                                 openaiBaseUrl = openaiBaseUrl.trim().ifBlank { "https://api.openai.com/v1" },
@@ -2474,10 +2566,10 @@ private fun BleConnectDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         FiilCard(contentPadding = 16.dp) {
-            Text(text = "选择 FIIL 耳机", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FiilColors.Gold)
+            Text(text = "选择蓝牙耳机（全品牌支持）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FiilColors.Gold)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "会自动发现手机已配对及附近的 FIIL 耳机，点一下即可连接（无需手动输地址）。",
+                text = "FIIL 耳机支持完整控制与内录；其他品牌耳机（AirPods/Sony/小米等）自动进入通用蓝牙模式，完整支持同传、三场景录音与 AI 纪要。",
                 fontSize = 11.sp,
                 color = FiilColors.GoldDim,
             )
@@ -2514,9 +2606,10 @@ private fun BleConnectDialog(
             FiilGoldDivider()
             Spacer(Modifier.height(10.dp))
 
-            // ── 已配对与附近发现的耳机列表（首选友好交互）────────────────────────
-            val fiilDevices = state.scannedDevices.filter { it.isFiil }
-            val displayList = if (fiilDevices.isNotEmpty()) fiilDevices else state.scannedDevices.take(5)
+            // ── 已配对与附近发现的耳机列表（FIIL 优先 + 全品牌通用蓝牙耳机）────────────
+            val displayList = state.scannedDevices
+                .sortedByDescending { it.isFiil }
+                .take(8)
 
             if (displayList.isEmpty()) {
                 Box(
@@ -2556,7 +2649,11 @@ private fun BleConnectDialog(
                                 .clickable {
                                     addrInput = dev.address
                                     ensureBlePermThen {
-                                        DirectBleF048Manager.connect(context, dev.address)
+                                        if (dev.isFiil) {
+                                            DirectBleF048Manager.connect(context, dev.address)
+                                        } else {
+                                            DirectBleF048Manager.connectGeneric(context, dev.address, dev.name)
+                                        }
                                         onDismiss()
                                     }
                                 }
